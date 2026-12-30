@@ -10,9 +10,10 @@ A URL shortener API with link analytics: TypeScript, Express, PostgreSQL, Redis 
 npm install
 npm run typecheck
 npm run lint
+npm test
 ```
 
-Use Node 20 or newer. To run the API as well:
+Use Node 22 or newer. To run the API as well:
 
 ```bash
 cp .env.example .env
@@ -21,7 +22,7 @@ npm run db:push
 npm run dev
 ```
 
-There is no automated test suite yet. Describe in the pull request how you checked the change, with the requests you sent and the answers you got.
+The tests cover input checks and helpers, and need no database. For changes to the API, also describe in the pull request how you checked the change, with the requests you sent and the answers you got.
 
 `npm install` may update `package-lock.json`. Leave that out unless you changed dependencies.
 
@@ -34,6 +35,7 @@ There is no automated test suite yet. Describe in the pull request how you check
 - `src/jobs/`: background jobs
 - `src/utils/validators.ts`: input checks, with Zod
 - `src/cli/index.ts`: the `snip` command
+- `tests/`: the tests
 
 ## Rules for this project
 
