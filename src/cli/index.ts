@@ -4,10 +4,11 @@ import { Command } from 'commander';
 import chalk from 'chalk';
 import Table from 'cli-table3';
 import fs from 'fs';
+import { homedir } from 'node:os';
 import path from 'path';
 import { parse as csvParse } from 'csv-parse/sync';
 
-const CONFIG_PATH = path.join(process.env.HOME || '~', '.sniprc');
+const CONFIG_PATH = path.join(homedir(), '.sniprc');
 
 interface SnipConfig {
   apiUrl: string;
@@ -25,7 +26,7 @@ function loadConfig(): SnipConfig {
 }
 
 function saveConfig(cfg: SnipConfig): void {
-  fs.writeFileSync(CONFIG_PATH, JSON.stringify(cfg, null, 2));
+  fs.writeFileSync(CONFIG_PATH, JSON.stringify(cfg, null, 2), { mode: 0o600 });
 }
 
 interface ApiErrorBody {
