@@ -1,4 +1,4 @@
-import { eq, and, sql, arrayContains } from 'drizzle-orm';
+import { eq, and, or, isNull, lt, sql, arrayContains } from 'drizzle-orm';
 import { nanoid } from 'nanoid';
 import bcrypt from 'bcrypt';
 import { db } from '../config/database.js';
@@ -16,7 +16,6 @@ interface CachedLink {
   passwordHash: string | null;
   expiresAt: string | null;
   maxClicks: number | null;
-  clickCount: number;
   isActive: boolean;
   isPermanent: boolean;
   id: string;
@@ -209,7 +208,6 @@ export async function resolveShortCode(shortCode: string): Promise<CachedLink | 
     passwordHash: link.passwordHash,
     expiresAt: link.expiresAt?.toISOString() ?? null,
     maxClicks: link.maxClicks,
-    clickCount: link.clickCount,
     isActive: link.isActive,
     isPermanent: link.isPermanent,
     id: link.id,
@@ -221,11 +219,30 @@ export async function resolveShortCode(shortCode: string): Promise<CachedLink | 
   return cachedLink;
 }
 
-export async function incrementClickCount(linkId: string): Promise<void> {
-  await db
+function availableClick(linkId: string) {
+  return and(
+    eq(links.id, linkId),
+    or(isNull(links.maxClicks), lt(links.clickCount, links.maxClicks)),
+  );
+}
+
+export async function incrementClickCount(linkId: string): Promise<boolean> {
+  // PostgreSQL rechecks the predicate after a concurrent update to the same row.
+  const { rowCount } = await db
     .update(links)
     .set({ clickCount: sql`${links.clickCount} + 1` })
-    .where(eq(links.id, linkId));
+    .where(availableClick(linkId));
+  return rowCount === 1;
+}
+
+export async function enforceClickLimit(linkId: string, countClick: boolean): Promise<void> {
+  // Bots and password prompts must respect the limit without consuming a click.
+  const available = countClick
+    ? await incrementClickCount(linkId)
+    : (await db.select({ id: links.id }).from(links).where(availableClick(linkId))).length > 0;
+  if (!available) {
+    throw AppError.gone('This link has reached its maximum number of clicks');
+  }
 }
 
 export async function verifyLinkPassword(passwordHash: string, password: string): Promise<boolean> {
@@ -238,7 +255,6 @@ async function cacheLink(link: typeof links.$inferSelect): Promise<void> {
     passwordHash: link.passwordHash,
     expiresAt: link.expiresAt?.toISOString() ?? null,
     maxClicks: link.maxClicks,
-    clickCount: link.clickCount,
     isActive: link.isActive,
     isPermanent: link.isPermanent,
     id: link.id,
