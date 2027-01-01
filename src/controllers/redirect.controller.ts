@@ -5,7 +5,20 @@ import { isBot, hashIp } from '../utils/helpers.js';
 import { AppError } from '../utils/errors.js';
 import { geoLookupQueue, webhookDeliveryQueue } from '../jobs/queues.js';
 
-export async function redirect(req: Request, res: Response, next: NextFunction): Promise<void> {
+export function redirect(req: Request, res: Response, next: NextFunction): Promise<void> {
+  return handleRedirect(req, res, next);
+}
+
+export function verifyPassword(req: Request, res: Response, next: NextFunction): Promise<void> {
+  return handleRedirect(req, res, next, req.body.password);
+}
+
+async function handleRedirect(
+  req: Request,
+  res: Response,
+  next: NextFunction,
+  password?: string,
+): Promise<void> {
   try {
     const shortCode = req.params.shortCode as string;
     const link = await linkService.resolveShortCode(shortCode);
@@ -14,18 +27,31 @@ export async function redirect(req: Request, res: Response, next: NextFunction):
       throw AppError.notFound('Link not found');
     }
 
-    // Check expiration
+    if (link.maxClicks !== null) {
+      // Even a permanent redirect must come back here for the next click.
+      res.set('Cache-Control', 'no-store');
+    }
+
+    if (link.passwordHash && password !== undefined) {
+      const valid = await linkService.verifyLinkPassword(link.passwordHash, password);
+      if (!valid) {
+        throw AppError.unauthorized('Invalid password');
+      }
+    }
+
     if (link.expiresAt && new Date(link.expiresAt) < new Date()) {
       throw AppError.gone('This link has expired');
     }
 
-    // Check max clicks
-    if (link.maxClicks !== null && link.clickCount >= link.maxClicks) {
-      throw AppError.gone('This link has reached its maximum number of clicks');
+    const needsPassword = !!link.passwordHash && password === undefined;
+    const userAgent = req.get('user-agent') || '';
+    const botDetected = isBot(userAgent);
+
+    if (link.maxClicks !== null) {
+      await linkService.enforceClickLimit(link.id, !needsPassword && !botDetected);
     }
 
-    // Check password protection
-    if (link.passwordHash) {
+    if (needsPassword) {
       res.status(401).json({
         error: 'This link is password protected',
         code: 'PASSWORD_REQUIRED',
@@ -34,12 +60,8 @@ export async function redirect(req: Request, res: Response, next: NextFunction):
       return;
     }
 
-    // Record click async (don't block redirect)
-    const userAgent = req.get('user-agent') || '';
-    const ip = req.ip || req.socket.remoteAddress || 'unknown';
-    const botDetected = isBot(userAgent);
-
     if (!botDetected) {
+      const ip = req.ip || req.socket.remoteAddress || 'unknown';
       const parser = new UAParser(userAgent);
       const browser = parser.getBrowser();
       const os = parser.getOS();
@@ -55,8 +77,12 @@ export async function redirect(req: Request, res: Response, next: NextFunction):
         })
         .catch((err) => console.error('[Click] Failed to record to PG:', err));
 
-      // Increment count async
-      linkService.incrementClickCount(link.id).catch((err) => console.error('[Click] Failed to increment:', err));
+      // Limited links already claimed their click before recording analytics.
+      if (link.maxClicks === null) {
+        linkService
+          .incrementClickCount(link.id)
+          .catch((err) => console.error('[Click] Failed to increment:', err));
+      }
 
       // Enqueue geo-lookup + ClickHouse write job
       geoLookupQueue
@@ -81,90 +107,6 @@ export async function redirect(req: Request, res: Response, next: NextFunction):
     }
 
     // Redirect
-    const statusCode = link.isPermanent ? 301 : 302;
-    res.redirect(statusCode, link.url);
-  } catch (err) {
-    next(err);
-  }
-}
-
-export async function verifyPassword(
-  req: Request,
-  res: Response,
-  next: NextFunction,
-): Promise<void> {
-  try {
-    const shortCode = req.params.shortCode as string;
-    const { password } = req.body;
-
-    const link = await linkService.resolveShortCode(shortCode);
-
-    if (!link || !link.isActive) {
-      throw AppError.notFound('Link not found');
-    }
-
-    if (!link.passwordHash) {
-      const statusCode = link.isPermanent ? 301 : 302;
-      res.redirect(statusCode, link.url);
-      return;
-    }
-
-    const valid = await linkService.verifyLinkPassword(link.passwordHash, password);
-    if (!valid) {
-      throw AppError.unauthorized('Invalid password');
-    }
-
-    // Check expiration
-    if (link.expiresAt && new Date(link.expiresAt) < new Date()) {
-      throw AppError.gone('This link has expired');
-    }
-
-    // Check max clicks
-    if (link.maxClicks !== null && link.clickCount >= link.maxClicks) {
-      throw AppError.gone('This link has reached its maximum number of clicks');
-    }
-
-    // Record click
-    const userAgent = req.get('user-agent') || '';
-    const ip = req.ip || req.socket.remoteAddress || 'unknown';
-
-    if (!isBot(userAgent)) {
-      const parser = new UAParser(userAgent);
-      const browser = parser.getBrowser();
-      const os = parser.getOS();
-      const device = parser.getDevice();
-
-      clickService
-        .recordClick({
-          linkId: link.id,
-          ip,
-          userAgent,
-          referrer: req.get('referrer'),
-        })
-        .catch((err) => console.error('[Click] Failed to record:', err));
-
-      linkService.incrementClickCount(link.id).catch((err) => console.error('[Click] Failed to increment:', err));
-
-      geoLookupQueue
-        .add('geo-lookup', {
-          clickLinkId: link.id,
-          shortCode,
-          ip,
-          ipHash: hashIp(ip),
-          userAgent,
-          device: device.type || 'desktop',
-          browser: browser.name || 'unknown',
-          os: os.name || 'unknown',
-          referrer: req.get('referrer') || '',
-          isBot: false,
-        })
-        .catch((err) => console.error('[Click] Failed to enqueue geo-lookup:', err));
-
-      fireWebhooksForClick(link.id, shortCode).catch((err) =>
-        console.error('[Webhook] Failed to fire:', err),
-      );
-    }
-
     const statusCode = link.isPermanent ? 301 : 302;
     res.redirect(statusCode, link.url);
   } catch (err) {
