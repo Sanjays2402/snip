@@ -1,6 +1,7 @@
 import crypto from 'crypto';
 import { eq, and } from 'drizzle-orm';
 import { db } from '../config/database.js';
+import type { WebhookDeliveryJobData } from '../jobs/queues.js';
 import { webhooks, webhookDeliveries } from '../models/schema.js';
 import { AppError } from '../utils/errors.js';
 
@@ -101,6 +102,34 @@ export async function getWebhooksForEvent(userId: string, event: string): Promis
     const events = w.events ?? [];
     return events.includes(event);
   }) as WebhookRecord[];
+}
+
+export async function enqueueLinkWebhooks(
+  userId: string,
+  event: 'link.clicked' | 'link.created',
+  linkId: string,
+  shortCode: string,
+): Promise<void> {
+  const subscribers = await getWebhooksForEvent(userId, event);
+  if (!subscribers.length) return;
+
+  const { webhookDeliveryQueue } = await import('../jobs/queues.js');
+  const payload = { event, timestamp: new Date().toISOString(), data: { linkId, shortCode } };
+  for (const webhook of subscribers) {
+    const delivery = await createDelivery(webhook.id, event, payload);
+    const job: WebhookDeliveryJobData = {
+      deliveryId: delivery.id,
+      webhookId: webhook.id,
+      url: webhook.url,
+      secret: webhook.secret,
+      event,
+      payload: delivery.payload,
+    };
+    await webhookDeliveryQueue.add('webhook-delivery', job, {
+      attempts: 3,
+      backoff: { type: 'exponential', delay: 5000 },
+    });
+  }
 }
 
 export async function createDelivery(
