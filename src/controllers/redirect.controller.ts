@@ -3,7 +3,7 @@ import UAParser from 'ua-parser-js';
 import { linkService, clickService, webhookService } from '../services/index.js';
 import { isBot, hashIp } from '../utils/helpers.js';
 import { AppError } from '../utils/errors.js';
-import { geoLookupQueue, webhookDeliveryQueue } from '../jobs/queues.js';
+import { geoLookupQueue } from '../jobs/queues.js';
 
 export async function redirect(req: Request, res: Response, next: NextFunction): Promise<void> {
   try {
@@ -185,38 +185,5 @@ async function fireWebhooksForClick(linkId: string, shortCode: string): Promise<
 
   if (!link) return;
 
-  const webhooks = await webhookService.getWebhooksForEvent(link.userId, 'link.clicked');
-
-  for (const webhook of webhooks) {
-    const payload = {
-      event: 'link.clicked',
-      timestamp: new Date().toISOString(),
-      data: { linkId, shortCode },
-    };
-
-    const delivery = await webhookService.createDelivery(
-      webhook.id,
-      'link.clicked',
-      payload,
-    );
-
-    await webhookDeliveryQueue.add(
-      'webhook-delivery',
-      {
-        deliveryId: delivery.id,
-        webhookId: webhook.id,
-        url: webhook.url,
-        secret: webhook.secret,
-        event: 'link.clicked',
-        payload: JSON.stringify(payload),
-      },
-      {
-        attempts: 3,
-        backoff: {
-          type: 'exponential',
-          delay: 5000,
-        },
-      },
-    );
-  }
+  await webhookService.enqueueLinkWebhooks(link.userId, 'link.clicked', linkId, shortCode);
 }

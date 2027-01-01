@@ -6,6 +6,7 @@ import { redis } from '../config/redis.js';
 import { config } from '../config/env.js';
 import { links, clicks } from '../models/schema.js';
 import { AppError } from '../utils/errors.js';
+import { enqueueLinkWebhooks } from './webhook.service.js';
 import type { CreateLinkInput, UpdateLinkInput, PaginationInput } from '../utils/validators.js';
 
 const CACHE_TTL = 3600; // 1 hour
@@ -57,6 +58,12 @@ export async function createLink(userId: string, input: CreateLinkInput) {
 
   // Cache in Redis
   await cacheLink(link);
+
+  // Single, bulk and CSV creation all pass through here. A queue error must not
+  // make the caller retry an insert that already succeeded.
+  await enqueueLinkWebhooks(userId, 'link.created', link.id, link.shortCode).catch(() =>
+    console.error('[Webhook] Failed to enqueue link.created'),
+  );
 
   return {
     ...link,
